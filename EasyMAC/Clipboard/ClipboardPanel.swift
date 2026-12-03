@@ -215,7 +215,12 @@ final class ClipboardPanelController {
         toggle()
     }
 
-    var isOpen: Bool { panel?.isVisible == true }
+    /// Open on the desktop you're looking at. A bar left "open" on another desktop (or fading out)
+    /// counts as closed, so the shortcut brings it here instead of closing it unseen.
+    var isOpen: Bool {
+        guard let panel else { return false }
+        return panel.isShownOnCurrentDesktop && panel.alphaValue > 0.5
+    }
 
     func toggle() {
         isOpen ? close() : open()
@@ -227,6 +232,8 @@ final class ClipboardPanelController {
         model.selectedIndex = 0
         let panel = self.panel ?? FilePanel(level: .popUpMenu)
         self.panel = panel
+        // Still up on another desktop (macOS pinned it there): take it down so it reopens on this one.
+        if panel.isVisible, !panel.isShownOnCurrentDesktop { panel.orderOut(nil) }
         let view = ClipboardView(history: state.clipboard, model: model,
                                  choose: { [weak self] in self?.choose($0) },
                                  close: { [weak self] in self?.close() })
