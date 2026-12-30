@@ -244,7 +244,7 @@ final class FileShelfController {
             return
         }
         state.sidebar.hidePreview()
-        let panel = popover ?? makePanel(level: NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1))
+        let panel = popover ?? makePanel(level: .statusBar) // above every app window, "always on top" ones included
         popover = panel
         popoverSource = source
         panel.contentView = content(for: source, floating: false, panel: panel)
@@ -267,8 +267,9 @@ final class FileShelfController {
         if QLPreviewPanel.sharedPreviewPanelExists(), let ql = QLPreviewPanel.shared(), ql.isVisible { ql.orderOut(nil) }
         guard let panel = popover, panel.isVisible else { return }
         popoverSource = nil
-        NSAnimationContext.runAnimationGroup({ $0.duration = 0.1; panel.animator().alphaValue = 0 }, completionHandler: {
-            MainActor.assumeIsolated { if panel.alphaValue == 0 { panel.orderOut(nil) } }
+        NSAnimationContext.runAnimationGroup({ $0.duration = 0.1; panel.animator().alphaValue = 0 }, completionHandler: { [weak self] in
+            // Reopened by a fast second click meanwhile → leave it up.
+            MainActor.assumeIsolated { if self?.popoverSource == nil { panel.orderOut(nil) } }
         })
     }
 

@@ -34,8 +34,11 @@ class FloatingPanel: NSPanel {
     func rejoinAllSpacesIfNeeded() {
         guard isVisible, collectionBehavior.contains(.canJoinAllSpaces), isPinnedToOneSpace else { return }
         Log.app.info("panel \(self.windowNumber) pinned to one desktop (onActive=\(self.isOnActiveSpace)), rejoining all")
-        resetSpaceBehavior()
+        // Toggling collectionBehavior within one run-loop turn is ignored by the window server for a
+        // panel that is already pinned, so put it on every desktop directly.
+        WindowSpaces.addToAllDesktops(CGWindowID(windowNumber))
         super.orderFrontRegardless()
+        if !isShownOnCurrentDesktop { resetSpaceBehaviorAcrossTurns() }
     }
 
     /// Checks again once the desktop-switch animation (a slow trackpad swipe) has settled.
@@ -47,13 +50,31 @@ class FloatingPanel: NSPanel {
     }
 
     /// Visible on the desktop you're looking at right now (not just open on some other desktop).
-    var isShownOnCurrentDesktop: Bool { isVisible && !isPinnedToOneSpace }
+    /// Asks the window server first: `isOnActiveSpace` lags behind right after a move or a swipe.
+    var isShownOnCurrentDesktop: Bool {
+        guard isVisible else { return false }
+        guard let spaces = WindowSpaces.spaces(of: CGWindowID(windowNumber)), let current = WindowSpaces.currentDesktops else { return isOnActiveSpace }
+        return !current.isDisjoint(with: spaces)
+    }
 
     private var isPinnedToOneSpace: Bool {
         if !isOnActiveSpace { return true }
         guard let spaces = WindowSpaces.spaces(of: CGWindowID(windowNumber)) else { return false }
         return spaces.count <= 1 && WindowSpaces.desktopCount > 1
     }
+
+    /// Fallback: the behavior change only registers when the two steps land in separate run-loop turns.
+    private func resetSpaceBehaviorAcrossTurns() {
+        let behavior = collectionBehavior
+        collectionBehavior = []
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self else { return }
+            self.collectionBehavior = behavior
+            if self.isVisible { self.reorderFront() }
+        }
+    }
+
+    private func reorderFront() { super.orderFrontRegardless() }
 
     private func resetSpaceBehavior() {
         let behavior = collectionBehavior
@@ -76,10 +97,14 @@ enum WindowSpaces {
     private typealias SpacesForWindowsFn = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
     private typealias DisplaySpacesFn = @convention(c) (Int32) -> Unmanaged<CFArray>?
 
+    private typealias AddToSpacesFn = @convention(c) (Int32, CFArray, CFArray) -> Void
+
     nonisolated(unsafe) private static let skylight = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
     private static let connection: ConnectionFn? = symbol("SLSMainConnectionID") ?? symbol("CGSMainConnectionID")
     private static let spacesForWindows: SpacesForWindowsFn? = symbol("SLSCopySpacesForWindows") ?? symbol("CGSCopySpacesForWindows")
     private static let displaySpaces: DisplaySpacesFn? = symbol("SLSCopyManagedDisplaySpaces") ?? symbol("CGSCopyManagedDisplaySpaces")
+
+    private static let addToSpaces: AddToSpacesFn? = symbol("SLSAddWindowsToSpaces") ?? symbol("CGSAddWindowsToSpaces")
 
     private static func symbol<T>(_ name: String) -> T? {
         guard let skylight, let pointer = dlsym(skylight, name) else { return nil }
@@ -92,11 +117,30 @@ enum WindowSpaces {
         return raw.map(\.uint64Value)
     }
 
+    private static var displays: [[String: Any]]? {
+        guard let cid = connection?(), let copy = displaySpaces else { return nil }
+        return copy(cid)?.takeRetainedValue() as? [[String: Any]]
+    }
+
+    private static func id(_ space: [String: Any]?) -> UInt64? { (space?["id64"] as? NSNumber)?.uint64Value }
+
     /// Desktops across all displays (fullscreen apps included).
-    static var desktopCount: Int {
-        guard let cid = connection?(), let copy = displaySpaces,
-              let raw = copy(cid)?.takeRetainedValue() as? [[String: Any]] else { return 0 }
-        return raw.reduce(0) { $0 + (($1["Spaces"] as? [Any])?.count ?? 0) }
+    private static var allDesktops: [UInt64] {
+        (displays ?? []).flatMap { ($0["Spaces"] as? [[String: Any]] ?? []).compactMap { id($0) } }
+    }
+
+    static var desktopCount: Int { allDesktops.count }
+
+    /// The desktop each display is showing right now; nil when unavailable.
+    static var currentDesktops: Set<UInt64>? {
+        let current = (displays ?? []).compactMap { id($0["Current Space"] as? [String: Any]) }
+        return current.isEmpty ? nil : Set(current)
+    }
+
+    static func addToAllDesktops(_ window: CGWindowID) {
+        let desktops = allDesktops
+        guard let cid = connection?(), let addToSpaces, !desktops.isEmpty else { return }
+        addToSpaces(cid, [NSNumber(value: window)] as CFArray, desktops.map { NSNumber(value: $0) } as CFArray)
     }
 }
 

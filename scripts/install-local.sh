@@ -17,5 +17,8 @@ pkill -x EasyMAC 2>/dev/null || true
 sleep 0.3
 rm -rf /Applications/EasyMAC.app
 ditto "$APP" /Applications/EasyMAC.app
+# Never let Sparkle silently swap this build for the Developer-ID release: a different
+# signature drops the Accessibility / folder grants. Updates still get offered, not auto-installed.
+defaults write com.appalbania.easymac SUAutomaticallyUpdate -bool false
 open /Applications/EasyMAC.app
 echo "Installed /Applications/EasyMAC.app ($(defaults read /Applications/EasyMAC.app/Contents/Info.plist CFBundleShortVersionString))"
